@@ -27,6 +27,12 @@ Usage:
 
     # Skip agent run and just evaluate existing predictions
     python test_mini_swe_agent.py --predictions-only /path/to/preds.json --run-id my_run
+
+    # Use mcp-js (JavaScript) environment instead of shell
+    python test_mini_swe_agent.py --mcp-js --slice 0:5
+
+    # Use mcp-js with custom binary path
+    python test_mini_swe_agent.py --mcp-js --mcp-js-binary /path/to/mcp-v8 --slice 0:5
 """
 
 import argparse
@@ -276,6 +282,19 @@ def main():
         default=1,
         help="Number of parallel workers for agent inference (default: 1)",
     )
+    agent_group.add_argument(
+        "--mcp-js",
+        action="store_true",
+        help="Use mcp-js (JavaScript/V8) environment instead of shell. "
+             "The agent will use filesystem APIs to read/edit code.",
+    )
+    agent_group.add_argument(
+        "--mcp-js-binary",
+        default=None,
+        help="Path to the mcp-js (mcp-v8) binary. Required when --mcp-js is used. "
+             "Build from https://github.com/r33drichards/mcp-js with: "
+             "cd server && cargo build --release",
+    )
 
     # Dataset options
     data_group = parser.add_argument_group("Dataset options")
@@ -354,10 +373,36 @@ def main():
 
     args = parser.parse_args()
 
+    # Handle --mcp-js configuration
+    if args.mcp_js:
+        if args.mcp_js_binary:
+            os.environ["MCP_JS_BINARY"] = args.mcp_js_binary
+        elif not os.environ.get("MCP_JS_BINARY"):
+            # Try common locations
+            for candidate in [
+                "server",  # if on PATH
+                "/usr/local/bin/mcp-v8",
+                str(Path.home() / "mcp-js" / "server" / "target" / "release" / "server"),
+            ]:
+                if Path(candidate).exists() or subprocess.run(
+                    ["which", candidate], capture_output=True
+                ).returncode == 0:
+                    os.environ["MCP_JS_BINARY"] = candidate
+                    break
+            else:
+                print("WARNING: mcp-js binary not found. Set --mcp-js-binary or MCP_JS_BINARY env var.")
+                print("Build from: cd mcp-js/server && cargo build --release")
+
+        # Auto-select the mcp-js config if none specified
+        if not args.config:
+            args.config = "swebench_mcp_js.yaml"
+            print(f"Using mcp-js config: {args.config}")
+
     # Generate run ID
     if args.run_id is None:
         import time
-        args.run_id = f"mini_swe_agent_{int(time.time())}"
+        suffix = "_mcpjs" if args.mcp_js else ""
+        args.run_id = f"mini_swe_agent{suffix}_{int(time.time())}"
 
     output_dir = Path(args.output_dir) if args.output_dir else Path("mini_swe_agent_results") / args.run_id
 
